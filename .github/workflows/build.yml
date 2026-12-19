@@ -1,0 +1,507 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Create the app files
+        run: |
+          mkdir -p proj/app/src/main/java/com/example/moviefinder
+          cd proj
+
+          cat > settings.gradle << 'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "MovieFinder"
+          include ':app'
+          EOF
+
+          cat > build.gradle << 'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat > app/build.gradle << 'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.example.moviefinder'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.moviefinder'
+                  minSdk 17
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <application android:label="Movie Finder"
+                  android:usesCleartextTraffic="true">
+                  <activity android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/moviefinder/Tls12SocketFactory.java << 'EOF'
+          package com.example.moviefinder;
+
+          import java.io.IOException;
+          import java.net.InetAddress;
+          import java.net.Socket;
+          import javax.net.ssl.SSLSocket;
+          import javax.net.ssl.SSLSocketFactory;
+
+          class Tls12SocketFactory extends SSLSocketFactory {
+              private final SSLSocketFactory d;
+
+              Tls12SocketFactory(SSLSocketFactory delegate) {
+                  this.d = delegate;
+              }
+
+              private Socket fix(Socket s) {
+                  if (s instanceof SSLSocket) {
+                      try {
+                          ((SSLSocket) s).setEnabledProtocols(
+                                  new String[]{"TLSv1", "TLSv1.1", "TLSv1.2"});
+                      } catch (Exception e) {
+                      }
+                  }
+                  return s;
+              }
+
+              public String[] getDefaultCipherSuites() {
+                  return d.getDefaultCipherSuites();
+              }
+
+              public String[] getSupportedCipherSuites() {
+                  return d.getSupportedCipherSuites();
+              }
+
+              public Socket createSocket(Socket s, String host, int port, boolean auto)
+                      throws IOException {
+                  return fix(d.createSocket(s, host, port, auto));
+              }
+
+              public Socket createSocket(String host, int port) throws IOException {
+                  return fix(d.createSocket(host, port));
+              }
+
+              public Socket createSocket(String host, int port, InetAddress lh, int lp)
+                      throws IOException {
+                  return fix(d.createSocket(host, port, lh, lp));
+              }
+
+              public Socket createSocket(InetAddress host, int port) throws IOException {
+                  return fix(d.createSocket(host, port));
+              }
+
+              public Socket createSocket(InetAddress a, int p, InetAddress la, int lp)
+                      throws IOException {
+                  return fix(d.createSocket(a, p, la, lp));
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/moviefinder/MainActivity.java << 'EOF'
+          package com.example.moviefinder;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Typeface;
+          import android.os.Bundle;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.inputmethod.EditorInfo;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.AdapterView;
+          import android.widget.ArrayAdapter;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.ListView;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.TextView.OnEditorActionListener;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          import javax.net.ssl.HttpsURLConnection;
+          import javax.net.ssl.SSLContext;
+
+          public class MainActivity extends Activity {
+
+              EditText box;
+              Button go;
+              TextView status;
+              ListView listView;
+              ArrayAdapter<String> adapter;
+              List<String> lines = new ArrayList<String>();
+              List<JSONObject> movies = new ArrayList<JSONObject>();
+
+              LinearLayout searchScreen;
+              ScrollView detailScreen;
+              ImageView poster;
+              TextView title, meta, desc;
+              boolean inDetail = false;
+              int posterToken = 0;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  // ----- search screen -----
+                  searchScreen = new LinearLayout(this);
+                  searchScreen.setOrientation(LinearLayout.VERTICAL);
+                  searchScreen.setPadding(20, 20, 20, 20);
+
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  box = new EditText(this);
+                  box.setHint("Type a movie name");
+                  box.setSingleLine(true);
+                  box.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+                  go = new Button(this);
+                  go.setText("Search");
+                  row.addView(box, new LinearLayout.LayoutParams(0,
+                          LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                  row.addView(go, new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT));
+                  searchScreen.addView(row);
+
+                  status = new TextView(this);
+                  status.setTextSize(16);
+                  status.setPadding(10, 15, 10, 15);
+                  status.setText("Type a movie name and press Search.");
+                  searchScreen.addView(status);
+
+                  listView = new ListView(this);
+                  adapter = new ArrayAdapter<String>(this,
+                          android.R.layout.simple_list_item_1, lines);
+                  listView.setAdapter(adapter);
+                  searchScreen.addView(listView, new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  // ----- detail screen -----
+                  detailScreen = new ScrollView(this);
+                  LinearLayout d = new LinearLayout(this);
+                  d.setOrientation(LinearLayout.VERTICAL);
+                  d.setPadding(30, 30, 30, 30);
+
+                  Button back = new Button(this);
+                  back.setText("< Back to results");
+                  d.addView(back);
+
+                  poster = new ImageView(this);
+                  poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                  poster.setAdjustViewBounds(true);
+                  LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, 700);
+                  pp.topMargin = 20;
+                  d.addView(poster, pp);
+
+                  title = new TextView(this);
+                  title.setTextSize(28);
+                  title.setTypeface(null, Typeface.BOLD);
+                  title.setPadding(0, 20, 0, 10);
+                  d.addView(title);
+
+                  meta = new TextView(this);
+                  meta.setTextSize(17);
+                  meta.setPadding(0, 0, 0, 20);
+                  d.addView(meta);
+
+                  desc = new TextView(this);
+                  desc.setTextSize(18);
+                  d.addView(desc);
+
+                  detailScreen.addView(d);
+
+                  setContentView(searchScreen);
+
+                  go.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          doSearch();
+                      }
+                  });
+
+                  box.setOnEditorActionListener(new OnEditorActionListener() {
+                      public boolean onEditorAction(TextView v, int actionId, KeyEvent e) {
+                          doSearch();
+                          return true;
+                      }
+                  });
+
+                  back.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          goBack();
+                      }
+                  });
+
+                  listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+                      public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
+                          showDetail(movies.get(pos));
+                      }
+                  });
+              }
+
+              void goBack() {
+                  inDetail = false;
+                  posterToken++;
+                  setContentView(searchScreen);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (inDetail) {
+                      goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              void doSearch() {
+                  final String q = box.getText().toString().trim();
+                  if (q.length() == 0) {
+                      status.setText("Please type a movie name first.");
+                      return;
+                  }
+                  InputMethodManager imm = (InputMethodManager)
+                          getSystemService(Context.INPUT_METHOD_SERVICE);
+                  imm.hideSoftInputFromWindow(box.getWindowToken(), 0);
+
+                  status.setText("Searching for \"" + q + "\" ...");
+                  go.setEnabled(false);
+
+                  new Thread(new Runnable() {
+                      public void run() {
+                          String err = null;
+                          final List<JSONObject> found = new ArrayList<JSONObject>();
+                          try {
+                              String url = "https://itunes.apple.com/search?media=movie"
+                                      + "&entity=movie&limit=25&term="
+                                      + URLEncoder.encode(q, "UTF-8");
+                              String text = new String(fetch(url), "UTF-8");
+                              JSONArray arr = new JSONObject(text).getJSONArray("results");
+                              for (int i = 0; i < arr.length(); i++) {
+                                  JSONObject o = arr.getJSONObject(i);
+                                  if (o.has("trackName")) found.add(o);
+                              }
+                          } catch (Exception e) {
+                              err = e.toString();
+                          }
+                          final String error = err;
+                          runOnUiThread(new Runnable() {
+                              public void run() {
+                                  go.setEnabled(true);
+                                  movies.clear();
+                                  lines.clear();
+                                  if (error != null) {
+                                      status.setText("Could not search.\n" + error);
+                                  } else if (found.size() == 0) {
+                                      status.setText("No movies found. Try another name.");
+                                  } else {
+                                      for (JSONObject o : found) {
+                                          movies.add(o);
+                                          String line = o.optString("trackName");
+                                          String yr = year(o);
+                                          if (yr.length() > 0) line += " (" + yr + ")";
+                                          String dir = o.optString("artistName");
+                                          if (dir.length() > 0) line += "\n" + dir;
+                                          lines.add(line);
+                                      }
+                                      status.setText(found.size() + " result(s). Tap one for details.");
+                                  }
+                                  adapter.notifyDataSetChanged();
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              String year(JSONObject o) {
+                  String d = o.optString("releaseDate");
+                  return d.length() >= 4 ? d.substring(0, 4) : "";
+              }
+
+              void showDetail(JSONObject m) {
+                  title.setText(m.optString("trackName")
+                          + (year(m).length() > 0 ? " (" + year(m) + ")" : ""));
+
+                  StringBuilder sb = new StringBuilder();
+                  String genre = m.optString("primaryGenreName");
+                  if (genre.length() > 0) sb.append("Genre: ").append(genre).append("\n");
+                  String dir = m.optString("artistName");
+                  if (dir.length() > 0) sb.append("Director: ").append(dir).append("\n");
+                  long ms = m.optLong("trackTimeMillis", 0);
+                  if (ms > 0) {
+                      long mins = ms / 60000;
+                      sb.append("Length: ").append(mins / 60).append("h ")
+                              .append(mins % 60).append("m\n");
+                  }
+                  String rating = m.optString("contentAdvisoryRating");
+                  if (rating.length() > 0) sb.append("Rated: ").append(rating).append("\n");
+                  meta.setText(sb.toString().trim());
+
+                  String d = m.optString("longDescription");
+                  if (d.length() == 0) d = m.optString("shortDescription");
+                  if (d.length() == 0) d = "No description available.";
+                  desc.setText(d);
+
+                  poster.setImageBitmap(null);
+                  inDetail = true;
+                  setContentView(detailScreen);
+                  detailScreen.scrollTo(0, 0);
+
+                  String art = m.optString("artworkUrl100");
+                  if (art.length() == 0) return;
+                  final String big = art.replace("100x100bb", "600x600bb");
+                  final int token = ++posterToken;
+                  new Thread(new Runnable() {
+                      public void run() {
+                          try {
+                              byte[] data = fetch(big);
+                              final Bitmap bmp = BitmapFactory.decodeByteArray(
+                                      data, 0, data.length);
+                              runOnUiThread(new Runnable() {
+                                  public void run() {
+                                      if (token == posterToken && bmp != null) {
+                                          poster.setImageBitmap(bmp);
+                                      }
+                                  }
+                              });
+                          } catch (Exception e) {
+                          }
+                      }
+                  }).start();
+              }
+
+              // ----- networking -----
+
+              static byte[] fetch(String u) throws Exception {
+                  try {
+                      return download(u);
+                  } catch (Exception e) {
+                      if (u.startsWith("https://")) {
+                          try {
+                              return download("http://" + u.substring(8));
+                          } catch (Exception e2) {
+                          }
+                      }
+                      throw e;
+                  }
+              }
+
+              static byte[] download(String u) throws Exception {
+                  String cur = u;
+                  for (int i = 0; i < 6; i++) {
+                      HttpURLConnection c = (HttpURLConnection) new URL(cur).openConnection();
+                      if (c instanceof HttpsURLConnection) {
+                          SSLContext sc = SSLContext.getInstance("TLS");
+                          sc.init(null, null, null);
+                          ((HttpsURLConnection) c).setSSLSocketFactory(
+                                  new Tls12SocketFactory(sc.getSocketFactory()));
+                      }
+                      c.setConnectTimeout(15000);
+                      c.setReadTimeout(20000);
+                      c.setInstanceFollowRedirects(false);
+                      c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 4.2.2)");
+                      int code = c.getResponseCode();
+                      if (code >= 300 && code < 400) {
+                          String loc = c.getHeaderField("Location");
+                          c.disconnect();
+                          if (loc == null) throw new Exception("Bad redirect");
+                          cur = new URL(new URL(cur), loc).toString();
+                          continue;
+                      }
+                      if (code != 200) {
+                          c.disconnect();
+                          throw new Exception("HTTP " + code);
+                      }
+                      InputStream in = c.getInputStream();
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[8192];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      in.close();
+                      c.disconnect();
+                      return out.toByteArray();
+                  }
+                  throw new Exception("Too many redirects");
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug
+        working-directory: proj
+
+      - name: Publish APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Movie Finder build ${{ github.run_number }}
+          files: proj/app/build/outputs/apk/debug/app-debug.apk
