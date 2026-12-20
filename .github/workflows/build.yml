@@ -1,3 +1,4 @@
+
 name: Build APK
 
 on:
@@ -63,8 +64,8 @@ jobs:
                   applicationId 'com.example.moviefinder'
                   minSdk 17
                   targetSdk 34
-                  versionCode 2
-                  versionName '2.0'
+                  versionCode 3
+                  versionName '3.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_1_8
@@ -81,6 +82,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
               <application android:label="Movie Finder"
                   android:usesCleartextTraffic="true">
                   <activity android:name=".MainActivity"
@@ -105,8 +107,10 @@ jobs:
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
           import android.graphics.Typeface;
+          import android.media.MediaScannerConnection;
           import android.net.Uri;
           import android.os.Bundle;
+          import android.os.Environment;
           import android.view.KeyEvent;
           import android.view.View;
           import android.view.inputmethod.EditorInfo;
@@ -128,7 +132,10 @@ jobs:
           import org.json.JSONObject;
 
           import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileOutputStream;
           import java.io.InputStream;
+          import java.io.OutputStreamWriter;
           import java.net.HttpURLConnection;
           import java.net.URL;
           import java.net.URLEncoder;
@@ -156,10 +163,13 @@ jobs:
               ScrollView detailScreen;
               ImageView poster;
               TextView title, meta;
-              Button imdbBtn;
+              Button imdbBtn, dlBtn;
               boolean inDetail = false;
               int posterToken = 0;
               String currentId = "";
+              String currentTitle = "";
+              String infoText = "";
+              volatile byte[] posterBytes = null;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -216,6 +226,14 @@ jobs:
                   pp.topMargin = 20;
                   d.addView(poster, pp);
 
+                  dlBtn = new Button(this);
+                  dlBtn.setText("Download poster + info");
+                  d.addView(dlBtn);
+
+                  imdbBtn = new Button(this);
+                  imdbBtn.setText("Open full page on IMDb");
+                  d.addView(imdbBtn);
+
                   title = new TextView(this);
                   title.setTextSize(28);
                   title.setTypeface(null, Typeface.BOLD);
@@ -223,13 +241,9 @@ jobs:
                   d.addView(title);
 
                   meta = new TextView(this);
-                  meta.setTextSize(18);
+                  meta.setTextSize(17);
                   meta.setPadding(0, 0, 0, 20);
                   d.addView(meta);
-
-                  imdbBtn = new Button(this);
-                  imdbBtn.setText("Open full page on IMDb (rating, plot)");
-                  d.addView(imdbBtn);
 
                   detailScreen.addView(d);
 
@@ -260,9 +274,14 @@ jobs:
                               startActivity(new Intent(Intent.ACTION_VIEW,
                                       Uri.parse("http://www.imdb.com/title/" + currentId + "/")));
                           } catch (Exception e) {
-                              Toast.makeText(MainActivity.this, "Could not open browser",
-                                      Toast.LENGTH_LONG).show();
+                              toast("Could not open browser");
                           }
+                      }
+                  });
+
+                  dlBtn.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          saveFiles();
                       }
                   });
 
@@ -271,6 +290,10 @@ jobs:
                           showDetail(movies.get(pos));
                       }
                   });
+              }
+
+              void toast(String s) {
+                  Toast.makeText(this, s, Toast.LENGTH_LONG).show();
               }
 
               void goBack() {
@@ -287,6 +310,8 @@ jobs:
                       super.onBackPressed();
                   }
               }
+
+              // ----- search -----
 
               void doSearch() {
                   final String q = box.getText().toString().trim();
@@ -356,49 +381,84 @@ jobs:
                   }).start();
               }
 
+              // ----- detail screen -----
+
               void showDetail(JSONObject m) {
                   currentId = m.optString("id");
                   String yr = m.optString("y");
-                  title.setText(m.optString("l") + (yr.length() > 0 ? " (" + yr + ")" : ""));
+                  currentTitle = m.optString("l") + (yr.length() > 0 ? " (" + yr + ")" : "");
+                  title.setText(currentTitle);
 
                   StringBuilder sb = new StringBuilder();
                   String type = m.optString("q");
                   if (type.length() > 0) sb.append("Type: ").append(type).append("\n");
                   String cast = m.optString("s");
                   if (cast.length() > 0) sb.append("Starring: ").append(cast).append("\n");
-                  int rank = m.optInt("rank", 0);
-                  if (rank > 0) sb.append("IMDb popularity rank: ").append(rank).append("\n");
-                  meta.setText(sb.toString().trim());
+                  final String basic = sb.toString().trim();
+                  infoText = currentTitle + "\n\n" + basic;
+                  meta.setText(basic + "\n\nLoading full details ...");
 
                   poster.setImageBitmap(null);
+                  posterBytes = null;
                   inDetail = true;
                   setContentView(detailScreen);
                   detailScreen.scrollTo(0, 0);
 
-                  JSONObject img = m.optJSONObject("i");
-                  if (img == null) return;
-                  final String orig = img.optString("imageUrl");
-                  if (orig.length() == 0) return;
                   final int token = ++posterToken;
+                  final String id = currentId;
+                  final String ttl = currentTitle;
+
+                  // poster
+                  JSONObject img = m.optJSONObject("i");
+                  if (img != null) {
+                      final String orig = img.optString("imageUrl");
+                      if (orig.length() > 0) {
+                          new Thread(new Runnable() {
+                              public void run() {
+                                  byte[] data = null;
+                                  try {
+                                      data = fetch(orig.replace("_V1_.jpg", "_V1_UX500_.jpg"));
+                                  } catch (Exception e) {
+                                  }
+                                  if (data == null) {
+                                      try {
+                                          data = fetch(orig);
+                                      } catch (Exception e) {
+                                      }
+                                  }
+                                  if (data == null) return;
+                                  final Bitmap bmp = decode(data);
+                                  final byte[] keep = data;
+                                  runOnUiThread(new Runnable() {
+                                      public void run() {
+                                          if (token == posterToken && bmp != null) {
+                                              poster.setImageBitmap(bmp);
+                                              posterBytes = keep;
+                                          }
+                                      }
+                                  });
+                              }
+                          }).start();
+                      }
+                  }
+
+                  // full details
                   new Thread(new Runnable() {
                       public void run() {
-                          Bitmap bmp = null;
+                          String detail;
                           try {
-                              String small = orig.replace("_V1_.jpg", "_V1_UX500_.jpg");
-                              bmp = loadBitmap(small);
+                              detail = buildDetails(id);
                           } catch (Exception e) {
+                              detail = "(Full details could not be loaded: " + e.getMessage()
+                                      + ")\nUse the IMDb button to see them in the browser.";
                           }
-                          if (bmp == null) {
-                              try {
-                                  bmp = loadBitmap(orig);
-                              } catch (Exception e) {
-                              }
-                          }
-                          final Bitmap result = bmp;
+                          final String full = ttl + "\n\n" + basic + "\n\n" + detail;
+                          final String shown = basic + "\n\n" + detail;
                           runOnUiThread(new Runnable() {
                               public void run() {
-                                  if (token == posterToken && result != null) {
-                                      poster.setImageBitmap(result);
+                                  if (token == posterToken) {
+                                      infoText = full;
+                                      meta.setText(shown);
                                   }
                               }
                           });
@@ -406,16 +466,217 @@ jobs:
                   }).start();
               }
 
-              static Bitmap loadBitmap(String u) throws Exception {
-                  byte[] data = fetch(u);
-                  BitmapFactory.Options o = new BitmapFactory.Options();
-                  o.inJustDecodeBounds = true;
-                  BitmapFactory.decodeByteArray(data, 0, data.length, o);
-                  int sample = 1;
-                  while (o.outHeight / sample > 1200) sample *= 2;
-                  BitmapFactory.Options o2 = new BitmapFactory.Options();
-                  o2.inSampleSize = sample;
-                  return BitmapFactory.decodeByteArray(data, 0, data.length, o2);
+              static Bitmap decode(byte[] data) {
+                  try {
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      o.inJustDecodeBounds = true;
+                      BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                      int sample = 1;
+                      while (o.outHeight / sample > 1200) sample *= 2;
+                      BitmapFactory.Options o2 = new BitmapFactory.Options();
+                      o2.inSampleSize = sample;
+                      return BitmapFactory.decodeByteArray(data, 0, data.length, o2);
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              // ----- getting the details from the IMDb page -----
+
+              static String extractScript(String html, String marker) {
+                  int a = html.indexOf(marker);
+                  if (a < 0) return null;
+                  int s = html.indexOf(">", a);
+                  if (s < 0) return null;
+                  s++;
+                  int e = html.indexOf("</script>", s);
+                  if (e < 0) return null;
+                  return html.substring(s, e);
+              }
+
+              static String join(List<String> list, String sep) {
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < list.size(); i++) {
+                      if (i > 0) sb.append(sep);
+                      sb.append(list.get(i));
+                  }
+                  return sb.toString();
+              }
+
+              static List<String> namesOf(JSONObject j, String key) {
+                  List<String> out = new ArrayList<String>();
+                  Object o = j.opt(key);
+                  if (o instanceof JSONObject) {
+                      addName(out, (JSONObject) o);
+                  } else if (o instanceof JSONArray) {
+                      JSONArray a = (JSONArray) o;
+                      for (int i = 0; i < a.length(); i++) {
+                          JSONObject p = a.optJSONObject(i);
+                          if (p != null) addName(out, p);
+                      }
+                  }
+                  return out;
+              }
+
+              static void addName(List<String> out, JSONObject p) {
+                  String type = p.optString("@type");
+                  if (type.length() > 0 && !type.equals("Person")) return;
+                  String n = p.optString("name");
+                  if (n.length() > 0) out.add(n);
+              }
+
+              static String runtime(String iso) {
+                  if (iso == null || !iso.startsWith("PT")) return "";
+                  String s = iso.substring(2);
+                  String h = "", m = "";
+                  int hi = s.indexOf('H');
+                  if (hi >= 0) {
+                      h = s.substring(0, hi);
+                      s = s.substring(hi + 1);
+                  }
+                  int mi = s.indexOf('M');
+                  if (mi >= 0) m = s.substring(0, mi);
+                  String r = "";
+                  if (h.length() > 0) r += h + "h ";
+                  if (m.length() > 0) r += m + "m";
+                  return r.trim();
+              }
+
+              String buildDetails(String id) throws Exception {
+                  String html = new String(fetch("https://www.imdb.com/title/" + id + "/"), "UTF-8");
+                  String ld = extractScript(html, "application/ld+json");
+                  if (ld == null) throw new Exception("IMDb page had no details");
+                  JSONObject j = new JSONObject(ld);
+
+                  StringBuilder sb = new StringBuilder();
+                  JSONObject ar = j.optJSONObject("aggregateRating");
+                  if (ar != null) {
+                      sb.append("IMDb rating: ").append(ar.optString("ratingValue"))
+                              .append("/10 (").append(ar.optString("ratingCount"))
+                              .append(" votes)\n");
+                  }
+                  List<String> genres = new ArrayList<String>();
+                  Object g = j.opt("genre");
+                  if (g instanceof JSONArray) {
+                      JSONArray ga = (JSONArray) g;
+                      for (int i = 0; i < ga.length(); i++) genres.add(ga.optString(i));
+                  } else if (g instanceof String) {
+                      genres.add((String) g);
+                  }
+                  if (genres.size() > 0) sb.append("Genre: ").append(join(genres, ", ")).append("\n");
+                  String rt = runtime(j.optString("duration"));
+                  if (rt.length() > 0) sb.append("Runtime: ").append(rt).append("\n");
+                  String rated = j.optString("contentRating");
+                  if (rated.length() > 0) sb.append("Rated: ").append(rated).append("\n");
+                  String rel = j.optString("datePublished");
+                  if (rel.length() > 0) sb.append("Released: ").append(rel).append("\n");
+
+                  String plot = j.optString("description");
+                  if (plot.length() > 0) sb.append("\nPlot:\n").append(plot).append("\n");
+
+                  List<String> dir = namesOf(j, "director");
+                  List<String> wri = namesOf(j, "creator");
+                  List<String> act = namesOf(j, "actor");
+                  sb.append("\n");
+                  if (dir.size() > 0) sb.append("Director: ").append(join(dir, ", ")).append("\n");
+                  if (wri.size() > 0) sb.append("Writers: ").append(join(wri, ", ")).append("\n");
+
+                  String credits = null;
+                  try {
+                      credits = fullCredits(id);
+                  } catch (Exception e) {
+                      credits = null;
+                  }
+                  if (credits != null) {
+                      sb.append("\n").append(credits);
+                  } else {
+                      if (act.size() > 0) sb.append("Cast: ").append(join(act, ", ")).append("\n");
+                      sb.append("\n(Full cast and crew list was not available. "
+                              + "Use the IMDb button to see everyone.)");
+                  }
+                  return sb.toString().trim();
+              }
+
+              String fullCredits(String id) throws Exception {
+                  String html = new String(
+                          fetch("https://www.imdb.com/title/" + id + "/fullcredits/"), "UTF-8");
+                  String data = extractScript(html, "id=\"__NEXT_DATA__\"");
+                  if (data == null) return null;
+                  JSONObject root = new JSONObject(data);
+                  JSONArray cats = root.getJSONObject("props").getJSONObject("pageProps")
+                          .getJSONObject("contentData").getJSONArray("categories");
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < cats.length(); i++) {
+                      JSONObject cat = cats.optJSONObject(i);
+                      if (cat == null) continue;
+                      String name = cat.optString("name");
+                      JSONObject sec = cat.optJSONObject("section");
+                      if (sec == null) continue;
+                      JSONArray items = sec.optJSONArray("items");
+                      if (items == null || items.length() == 0) continue;
+                      boolean isCast = name.equalsIgnoreCase("cast");
+                      int limit = isCast ? 60 : 15;
+                      sb.append("== ").append(name.toUpperCase()).append(" ==\n");
+                      int count = Math.min(limit, items.length());
+                      for (int k = 0; k < count; k++) {
+                          JSONObject it = items.optJSONObject(k);
+                          if (it == null) continue;
+                          String who = it.optString("rowTitle");
+                          if (who.length() == 0) continue;
+                          sb.append(who);
+                          JSONArray ch = it.optJSONArray("characters");
+                          if (ch != null && ch.length() > 0) {
+                              List<String> cl = new ArrayList<String>();
+                              for (int c = 0; c < ch.length(); c++) cl.add(ch.optString(c));
+                              sb.append("  as  ").append(join(cl, " / "));
+                          }
+                          sb.append("\n");
+                      }
+                      if (items.length() > count) {
+                          sb.append("... and ").append(items.length() - count).append(" more\n");
+                      }
+                      sb.append("\n");
+                  }
+                  String r = sb.toString().trim();
+                  return r.length() == 0 ? null : r;
+              }
+
+              // ----- saving to the tablet -----
+
+              void saveFiles() {
+                  if (currentTitle.length() == 0) return;
+                  try {
+                      File dir = new File(Environment.getExternalStoragePublicDirectory(
+                              Environment.DIRECTORY_DOWNLOADS), "MovieFinder");
+                      dir.mkdirs();
+                      String base = currentTitle.replaceAll("[^A-Za-z0-9 ()._-]", "_");
+                      List<String> paths = new ArrayList<String>();
+                      boolean gotPoster = false;
+
+                      byte[] pb = posterBytes;
+                      if (pb != null) {
+                          File jpg = new File(dir, base + ".jpg");
+                          FileOutputStream fo = new FileOutputStream(jpg);
+                          fo.write(pb);
+                          fo.close();
+                          paths.add(jpg.getAbsolutePath());
+                          gotPoster = true;
+                      }
+
+                      File txt = new File(dir, base + ".txt");
+                      OutputStreamWriter w = new OutputStreamWriter(
+                              new FileOutputStream(txt), "UTF-8");
+                      w.write(infoText);
+                      w.close();
+                      paths.add(txt.getAbsolutePath());
+
+                      MediaScannerConnection.scanFile(this,
+                              paths.toArray(new String[paths.size()]), null, null);
+                      toast("Saved " + (gotPoster ? "poster and info" : "info (no poster yet)")
+                              + " to Download/MovieFinder");
+                  } catch (Exception e) {
+                      toast("Save failed: " + e.getMessage());
+                  }
               }
 
               // ----- networking (uses Conscrypt for modern TLS) -----
@@ -443,10 +704,12 @@ jobs:
                           ((HttpsURLConnection) c).setSSLSocketFactory(ssl());
                       }
                       c.setConnectTimeout(15000);
-                      c.setReadTimeout(20000);
+                      c.setReadTimeout(25000);
                       c.setInstanceFollowRedirects(false);
                       c.setRequestProperty("User-Agent",
-                              "Mozilla/5.0 (Linux; Android 4.2.2) AppleWebKit/537.36 Chrome/40 Safari/537.36");
+                              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                              + "(KHTML, like Gecko) Chrome/120.0 Safari/537.36");
+                      c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
                       int code = c.getResponseCode();
                       if (code >= 300 && code < 400) {
                           String loc = c.getHeaderField("Location");
