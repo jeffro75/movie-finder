@@ -63,8 +63,8 @@ jobs:
                   applicationId 'com.example.moviefinder'
                   minSdk 17
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '2.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_1_8
@@ -101,9 +101,11 @@ jobs:
 
           import android.app.Activity;
           import android.content.Context;
+          import android.content.Intent;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
           import android.graphics.Typeface;
+          import android.net.Uri;
           import android.os.Bundle;
           import android.view.KeyEvent;
           import android.view.View;
@@ -119,6 +121,7 @@ jobs:
           import android.widget.ScrollView;
           import android.widget.TextView;
           import android.widget.TextView.OnEditorActionListener;
+          import android.widget.Toast;
 
           import org.conscrypt.Conscrypt;
           import org.json.JSONArray;
@@ -152,9 +155,11 @@ jobs:
               LinearLayout searchScreen;
               ScrollView detailScreen;
               ImageView poster;
-              TextView title, meta, desc;
+              TextView title, meta;
+              Button imdbBtn;
               boolean inDetail = false;
               int posterToken = 0;
+              String currentId = "";
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -218,13 +223,13 @@ jobs:
                   d.addView(title);
 
                   meta = new TextView(this);
-                  meta.setTextSize(17);
+                  meta.setTextSize(18);
                   meta.setPadding(0, 0, 0, 20);
                   d.addView(meta);
 
-                  desc = new TextView(this);
-                  desc.setTextSize(18);
-                  d.addView(desc);
+                  imdbBtn = new Button(this);
+                  imdbBtn.setText("Open full page on IMDb (rating, plot)");
+                  d.addView(imdbBtn);
 
                   detailScreen.addView(d);
 
@@ -246,6 +251,18 @@ jobs:
                   back.setOnClickListener(new View.OnClickListener() {
                       public void onClick(View v) {
                           goBack();
+                      }
+                  });
+
+                  imdbBtn.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          try {
+                              startActivity(new Intent(Intent.ACTION_VIEW,
+                                      Uri.parse("http://www.imdb.com/title/" + currentId + "/")));
+                          } catch (Exception e) {
+                              Toast.makeText(MainActivity.this, "Could not open browser",
+                                      Toast.LENGTH_LONG).show();
+                          }
                       }
                   });
 
@@ -281,7 +298,7 @@ jobs:
                           getSystemService(Context.INPUT_METHOD_SERVICE);
                   imm.hideSoftInputFromWindow(box.getWindowToken(), 0);
 
-                  status.setText("Searching for \"" + q + "\" ...");
+                  status.setText("Searching IMDb for \"" + q + "\" ...");
                   go.setEnabled(false);
 
                   new Thread(new Runnable() {
@@ -289,14 +306,21 @@ jobs:
                           String err = null;
                           final List<JSONObject> found = new ArrayList<JSONObject>();
                           try {
-                              String url = "https://itunes.apple.com/search?media=movie"
-                                      + "&entity=movie&limit=25&term="
-                                      + URLEncoder.encode(q, "UTF-8");
+                              String lower = q.toLowerCase();
+                              String first = lower.substring(0, 1);
+                              if (!first.matches("[a-z0-9]")) first = "x";
+                              String enc = URLEncoder.encode(lower, "UTF-8").replace("+", "%20");
+                              String url = "https://v3.sg.media-imdb.com/suggestion/"
+                                      + first + "/" + enc + ".json";
                               String text = new String(fetch(url), "UTF-8");
-                              JSONArray arr = new JSONObject(text).getJSONArray("results");
-                              for (int i = 0; i < arr.length(); i++) {
-                                  JSONObject o = arr.getJSONObject(i);
-                                  if (o.has("trackName")) found.add(o);
+                              JSONObject root = new JSONObject(text);
+                              JSONArray arr = root.optJSONArray("d");
+                              if (arr != null) {
+                                  for (int i = 0; i < arr.length(); i++) {
+                                      JSONObject o = arr.getJSONObject(i);
+                                      String id = o.optString("id");
+                                      if (id.startsWith("tt") && o.has("l")) found.add(o);
+                                  }
                               }
                           } catch (Exception e) {
                               err = e.toString();
@@ -310,15 +334,17 @@ jobs:
                                   if (error != null) {
                                       status.setText("Could not search.\n" + error);
                                   } else if (found.size() == 0) {
-                                      status.setText("No movies found. Try another name.");
+                                      status.setText("No results. Try another name.");
                                   } else {
                                       for (JSONObject o : found) {
                                           movies.add(o);
-                                          String line = o.optString("trackName");
-                                          String yr = year(o);
+                                          String line = o.optString("l");
+                                          String yr = o.optString("y");
                                           if (yr.length() > 0) line += " (" + yr + ")";
-                                          String dir = o.optString("artistName");
-                                          if (dir.length() > 0) line += "\n" + dir;
+                                          String type = o.optString("q");
+                                          if (type.length() > 0) line += "  - " + type;
+                                          String cast = o.optString("s");
+                                          if (cast.length() > 0) line += "\n" + cast;
                                           lines.add(line);
                                       }
                                       status.setText(found.size() + " result(s). Tap one for details.");
@@ -330,61 +356,66 @@ jobs:
                   }).start();
               }
 
-              String year(JSONObject o) {
-                  String d = o.optString("releaseDate");
-                  return d.length() >= 4 ? d.substring(0, 4) : "";
-              }
-
               void showDetail(JSONObject m) {
-                  title.setText(m.optString("trackName")
-                          + (year(m).length() > 0 ? " (" + year(m) + ")" : ""));
+                  currentId = m.optString("id");
+                  String yr = m.optString("y");
+                  title.setText(m.optString("l") + (yr.length() > 0 ? " (" + yr + ")" : ""));
 
                   StringBuilder sb = new StringBuilder();
-                  String genre = m.optString("primaryGenreName");
-                  if (genre.length() > 0) sb.append("Genre: ").append(genre).append("\n");
-                  String dir = m.optString("artistName");
-                  if (dir.length() > 0) sb.append("Director: ").append(dir).append("\n");
-                  long ms = m.optLong("trackTimeMillis", 0);
-                  if (ms > 0) {
-                      long mins = ms / 60000;
-                      sb.append("Length: ").append(mins / 60).append("h ")
-                              .append(mins % 60).append("m\n");
-                  }
-                  String rating = m.optString("contentAdvisoryRating");
-                  if (rating.length() > 0) sb.append("Rated: ").append(rating).append("\n");
+                  String type = m.optString("q");
+                  if (type.length() > 0) sb.append("Type: ").append(type).append("\n");
+                  String cast = m.optString("s");
+                  if (cast.length() > 0) sb.append("Starring: ").append(cast).append("\n");
+                  int rank = m.optInt("rank", 0);
+                  if (rank > 0) sb.append("IMDb popularity rank: ").append(rank).append("\n");
                   meta.setText(sb.toString().trim());
-
-                  String d = m.optString("longDescription");
-                  if (d.length() == 0) d = m.optString("shortDescription");
-                  if (d.length() == 0) d = "No description available.";
-                  desc.setText(d);
 
                   poster.setImageBitmap(null);
                   inDetail = true;
                   setContentView(detailScreen);
                   detailScreen.scrollTo(0, 0);
 
-                  String art = m.optString("artworkUrl100");
-                  if (art.length() == 0) return;
-                  final String big = art.replace("100x100bb", "600x600bb");
+                  JSONObject img = m.optJSONObject("i");
+                  if (img == null) return;
+                  final String orig = img.optString("imageUrl");
+                  if (orig.length() == 0) return;
                   final int token = ++posterToken;
                   new Thread(new Runnable() {
                       public void run() {
+                          Bitmap bmp = null;
                           try {
-                              byte[] data = fetch(big);
-                              final Bitmap bmp = BitmapFactory.decodeByteArray(
-                                      data, 0, data.length);
-                              runOnUiThread(new Runnable() {
-                                  public void run() {
-                                      if (token == posterToken && bmp != null) {
-                                          poster.setImageBitmap(bmp);
-                                      }
-                                  }
-                              });
+                              String small = orig.replace("_V1_.jpg", "_V1_UX500_.jpg");
+                              bmp = loadBitmap(small);
                           } catch (Exception e) {
                           }
+                          if (bmp == null) {
+                              try {
+                                  bmp = loadBitmap(orig);
+                              } catch (Exception e) {
+                              }
+                          }
+                          final Bitmap result = bmp;
+                          runOnUiThread(new Runnable() {
+                              public void run() {
+                                  if (token == posterToken && result != null) {
+                                      poster.setImageBitmap(result);
+                                  }
+                              }
+                          });
                       }
                   }).start();
+              }
+
+              static Bitmap loadBitmap(String u) throws Exception {
+                  byte[] data = fetch(u);
+                  BitmapFactory.Options o = new BitmapFactory.Options();
+                  o.inJustDecodeBounds = true;
+                  BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                  int sample = 1;
+                  while (o.outHeight / sample > 1200) sample *= 2;
+                  BitmapFactory.Options o2 = new BitmapFactory.Options();
+                  o2.inSampleSize = sample;
+                  return BitmapFactory.decodeByteArray(data, 0, data.length, o2);
               }
 
               // ----- networking (uses Conscrypt for modern TLS) -----
@@ -405,10 +436,6 @@ jobs:
               }
 
               static byte[] fetch(String u) throws Exception {
-                  return download(u);
-              }
-
-              static byte[] download(String u) throws Exception {
                   String cur = u;
                   for (int i = 0; i < 6; i++) {
                       HttpURLConnection c = (HttpURLConnection) new URL(cur).openConnection();
@@ -418,7 +445,8 @@ jobs:
                       c.setConnectTimeout(15000);
                       c.setReadTimeout(20000);
                       c.setInstanceFollowRedirects(false);
-                      c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 4.2.2)");
+                      c.setRequestProperty("User-Agent",
+                              "Mozilla/5.0 (Linux; Android 4.2.2) AppleWebKit/537.36 Chrome/40 Safari/537.36");
                       int code = c.getResponseCode();
                       if (code >= 300 && code < 400) {
                           String loc = c.getHeaderField("Location");
