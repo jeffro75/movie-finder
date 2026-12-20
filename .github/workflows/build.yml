@@ -64,8 +64,8 @@ jobs:
                   applicationId 'com.example.moviefinder'
                   minSdk 17
                   targetSdk 34
-                  versionCode 3
-                  versionName '3.0'
+                  versionCode 4
+                  versionName '4.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_1_8
@@ -84,6 +84,7 @@ jobs:
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
               <application android:label="Movie Finder"
+                  android:icon="@drawable/ic_launcher"
                   android:usesCleartextTraffic="true">
                   <activity android:name=".MainActivity"
                       android:exported="true"
@@ -97,6 +98,73 @@ jobs:
               </application>
           </manifest>
           EOF
+
+          mkdir -p app/src/main/res/drawable-mdpi app/src/main/res/drawable-hdpi app/src/main/res/drawable-xhdpi app/src/main/res/drawable-xxhdpi app/src/main/res/drawable-xxxhdpi
+
+          python3 - << 'PYEOF'
+          import zlib, struct
+
+          def rr(x, y, x0, y0, x1, y1, r):
+              if x < x0 or x > x1 or y < y0 or y > y1:
+                  return False
+              cx = min(max(x, x0 + r), x1 - r)
+              cy = min(max(y, y0 + r), y1 - r)
+              return (x - cx) ** 2 + (y - cy) ** 2 <= r * r
+
+          def sample(x, y):
+              if not rr(x, y, 0.02, 0.02, 0.98, 0.98, 0.2):
+                  return (0, 0, 0, 0)
+              if 0.20 <= y <= 0.38 and 0.12 <= x <= 0.88:
+                  if int((x + y) * 9) % 2 == 0:
+                      return (20, 20, 20, 255)
+                  return (245, 245, 245, 255)
+              if 0.43 <= y <= 0.82 and 0.12 <= x <= 0.88:
+                  if 0.42 <= x <= 0.64:
+                      half = 0.13 * (1 - (x - 0.42) / 0.22)
+                      if abs(y - 0.625) <= half:
+                          return (225, 40, 50, 255)
+                  return (245, 245, 245, 255)
+              return (30, 30, 48, 255)
+
+          def chunk(t, d):
+              c = struct.pack('>I', len(d)) + t + d
+              return c + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+
+          def make(size, path):
+              ss = 3
+              rows = []
+              for py in range(size):
+                  row = bytearray([0])
+                  for px in range(size):
+                      r = g = b = a = 0
+                      for sy in range(ss):
+                          for sx in range(ss):
+                              x = (px + (sx + 0.5) / ss) / size
+                              y = (py + (sy + 0.5) / ss) / size
+                              cr, cg, cb, ca = sample(x, y)
+                              r += cr * ca
+                              g += cg * ca
+                              b += cb * ca
+                              a += ca
+                      if a > 0:
+                          row += bytes([int(r / a), int(g / a), int(b / a), int(a / (ss * ss))])
+                      else:
+                          row += bytes([0, 0, 0, 0])
+                  rows.append(bytes(row))
+              raw = b''.join(rows)
+              data = (b'\x89PNG\r\n\x1a\n'
+                      + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 6, 0, 0, 0))
+                      + chunk(b'IDAT', zlib.compress(raw, 9))
+                      + chunk(b'IEND', b''))
+              open(path, 'wb').write(data)
+
+          base = 'app/src/main/res/'
+          make(48, base + 'drawable-mdpi/ic_launcher.png')
+          make(72, base + 'drawable-hdpi/ic_launcher.png')
+          make(96, base + 'drawable-xhdpi/ic_launcher.png')
+          make(144, base + 'drawable-xxhdpi/ic_launcher.png')
+          make(192, base + 'drawable-xxxhdpi/ic_launcher.png')
+          PYEOF
 
           cat > app/src/main/java/com/example/moviefinder/MainActivity.java << 'EOF'
           package com.example.moviefinder;
@@ -142,6 +210,7 @@ jobs:
           import java.security.KeyStore;
           import java.security.Provider;
           import java.util.ArrayList;
+          import java.util.Iterator;
           import java.util.List;
 
           import javax.net.ssl.HttpsURLConnection;
@@ -582,29 +651,55 @@ jobs:
                   if (wri.size() > 0) sb.append("Writers: ").append(join(wri, ", ")).append("\n");
 
                   String credits = null;
+                  String creditsErr = "unknown reason";
                   try {
                       credits = fullCredits(id);
                   } catch (Exception e) {
                       credits = null;
+                      creditsErr = e.getMessage();
                   }
                   if (credits != null) {
                       sb.append("\n").append(credits);
                   } else {
                       if (act.size() > 0) sb.append("Cast: ").append(join(act, ", ")).append("\n");
-                      sb.append("\n(Full cast and crew list was not available. "
-                              + "Use the IMDb button to see everyone.)");
+                      sb.append("\n(Full cast and crew list was not available: " + creditsErr
+                              + ". Use the IMDb button to see everyone.)");
                   }
                   return sb.toString().trim();
+              }
+
+              static JSONArray findCategories(Object o, int depth) {
+                  if (depth > 14) return null;
+                  if (o instanceof JSONObject) {
+                      JSONObject j = (JSONObject) o;
+                      JSONArray c = j.optJSONArray("categories");
+                      if (c != null && c.length() > 0) {
+                          JSONObject f = c.optJSONObject(0);
+                          if (f != null && f.has("section")) return c;
+                      }
+                      Iterator<String> it = j.keys();
+                      while (it.hasNext()) {
+                          JSONArray r = findCategories(j.opt(it.next()), depth + 1);
+                          if (r != null) return r;
+                      }
+                  } else if (o instanceof JSONArray) {
+                      JSONArray a = (JSONArray) o;
+                      for (int i = 0; i < a.length(); i++) {
+                          JSONArray r = findCategories(a.opt(i), depth + 1);
+                          if (r != null) return r;
+                      }
+                  }
+                  return null;
               }
 
               String fullCredits(String id) throws Exception {
                   String html = new String(
                           fetch("https://www.imdb.com/title/" + id + "/fullcredits/"), "UTF-8");
                   String data = extractScript(html, "id=\"__NEXT_DATA__\"");
-                  if (data == null) return null;
+                  if (data == null) throw new Exception("credits page layout changed");
                   JSONObject root = new JSONObject(data);
-                  JSONArray cats = root.getJSONObject("props").getJSONObject("pageProps")
-                          .getJSONObject("contentData").getJSONArray("categories");
+                  JSONArray cats = findCategories(root, 0);
+                  if (cats == null) throw new Exception("no credits found in page");
                   StringBuilder sb = new StringBuilder();
                   for (int i = 0; i < cats.length(); i++) {
                       JSONObject cat = cats.optJSONObject(i);
@@ -615,7 +710,7 @@ jobs:
                       JSONArray items = sec.optJSONArray("items");
                       if (items == null || items.length() == 0) continue;
                       boolean isCast = name.equalsIgnoreCase("cast");
-                      int limit = isCast ? 60 : 15;
+                      int limit = isCast ? 1000 : 40;
                       sb.append("== ").append(name.toUpperCase()).append(" ==\n");
                       int count = Math.min(limit, items.length());
                       for (int k = 0; k < count; k++) {
@@ -638,7 +733,8 @@ jobs:
                       sb.append("\n");
                   }
                   String r = sb.toString().trim();
-                  return r.length() == 0 ? null : r;
+                  if (r.length() == 0) throw new Exception("credit list was empty");
+                  return r;
               }
 
               // ----- saving to the tablet -----
