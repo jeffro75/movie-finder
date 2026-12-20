@@ -71,6 +71,9 @@ jobs:
                   targetCompatibility JavaVersion.VERSION_1_8
               }
           }
+          dependencies {
+              implementation 'org.conscrypt:conscrypt-android:2.5.2'
+          }
           EOF
 
           cat > app/src/main/AndroidManifest.xml << 'EOF'
@@ -91,66 +94,6 @@ jobs:
                   </activity>
               </application>
           </manifest>
-          EOF
-
-          cat > app/src/main/java/com/example/moviefinder/Tls12SocketFactory.java << 'EOF'
-          package com.example.moviefinder;
-
-          import java.io.IOException;
-          import java.net.InetAddress;
-          import java.net.Socket;
-          import javax.net.ssl.SSLSocket;
-          import javax.net.ssl.SSLSocketFactory;
-
-          class Tls12SocketFactory extends SSLSocketFactory {
-              private final SSLSocketFactory d;
-
-              Tls12SocketFactory(SSLSocketFactory delegate) {
-                  this.d = delegate;
-              }
-
-              private Socket fix(Socket s) {
-                  if (s instanceof SSLSocket) {
-                      try {
-                          ((SSLSocket) s).setEnabledProtocols(
-                                  new String[]{"TLSv1", "TLSv1.1", "TLSv1.2"});
-                      } catch (Exception e) {
-                      }
-                  }
-                  return s;
-              }
-
-              public String[] getDefaultCipherSuites() {
-                  return d.getDefaultCipherSuites();
-              }
-
-              public String[] getSupportedCipherSuites() {
-                  return d.getSupportedCipherSuites();
-              }
-
-              public Socket createSocket(Socket s, String host, int port, boolean auto)
-                      throws IOException {
-                  return fix(d.createSocket(s, host, port, auto));
-              }
-
-              public Socket createSocket(String host, int port) throws IOException {
-                  return fix(d.createSocket(host, port));
-              }
-
-              public Socket createSocket(String host, int port, InetAddress lh, int lp)
-                      throws IOException {
-                  return fix(d.createSocket(host, port, lh, lp));
-              }
-
-              public Socket createSocket(InetAddress host, int port) throws IOException {
-                  return fix(d.createSocket(host, port));
-              }
-
-              public Socket createSocket(InetAddress a, int p, InetAddress la, int lp)
-                      throws IOException {
-                  return fix(d.createSocket(a, p, la, lp));
-              }
-          }
           EOF
 
           cat > app/src/main/java/com/example/moviefinder/MainActivity.java << 'EOF'
@@ -177,6 +120,7 @@ jobs:
           import android.widget.TextView;
           import android.widget.TextView.OnEditorActionListener;
 
+          import org.conscrypt.Conscrypt;
           import org.json.JSONArray;
           import org.json.JSONObject;
 
@@ -185,11 +129,15 @@ jobs:
           import java.net.HttpURLConnection;
           import java.net.URL;
           import java.net.URLEncoder;
+          import java.security.KeyStore;
+          import java.security.Provider;
           import java.util.ArrayList;
           import java.util.List;
 
           import javax.net.ssl.HttpsURLConnection;
           import javax.net.ssl.SSLContext;
+          import javax.net.ssl.SSLSocketFactory;
+          import javax.net.ssl.TrustManagerFactory;
 
           public class MainActivity extends Activity {
 
@@ -439,20 +387,25 @@ jobs:
                   }).start();
               }
 
-              // ----- networking -----
+              // ----- networking (uses Conscrypt for modern TLS) -----
+
+              static SSLSocketFactory sslFactory;
+
+              static synchronized SSLSocketFactory ssl() throws Exception {
+                  if (sslFactory == null) {
+                      Provider p = Conscrypt.newProvider();
+                      TrustManagerFactory tmf = TrustManagerFactory.getInstance(
+                              TrustManagerFactory.getDefaultAlgorithm());
+                      tmf.init((KeyStore) null);
+                      SSLContext sc = SSLContext.getInstance("TLSv1.2", p);
+                      sc.init(null, tmf.getTrustManagers(), null);
+                      sslFactory = sc.getSocketFactory();
+                  }
+                  return sslFactory;
+              }
 
               static byte[] fetch(String u) throws Exception {
-                  try {
-                      return download(u);
-                  } catch (Exception e) {
-                      if (u.startsWith("https://")) {
-                          try {
-                              return download("http://" + u.substring(8));
-                          } catch (Exception e2) {
-                          }
-                      }
-                      throw e;
-                  }
+                  return download(u);
               }
 
               static byte[] download(String u) throws Exception {
@@ -460,10 +413,7 @@ jobs:
                   for (int i = 0; i < 6; i++) {
                       HttpURLConnection c = (HttpURLConnection) new URL(cur).openConnection();
                       if (c instanceof HttpsURLConnection) {
-                          SSLContext sc = SSLContext.getInstance("TLS");
-                          sc.init(null, null, null);
-                          ((HttpsURLConnection) c).setSSLSocketFactory(
-                                  new Tls12SocketFactory(sc.getSocketFactory()));
+                          ((HttpsURLConnection) c).setSSLSocketFactory(ssl());
                       }
                       c.setConnectTimeout(15000);
                       c.setReadTimeout(20000);
@@ -496,8 +446,14 @@ jobs:
           EOF
 
       - name: Build APK
-        run: gradle assembleDebug
         working-directory: proj
+        run: |
+          for i in 1 2 3; do
+            gradle assembleDebug --no-daemon && exit 0
+            echo "Try $i failed, waiting 90 seconds..."
+            sleep 90
+          done
+          exit 1
 
       - name: Publish APK
         uses: softprops/action-gh-release@v2
